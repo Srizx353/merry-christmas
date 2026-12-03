@@ -17,10 +17,21 @@
   canvas { position:relative; z-index:1; width:100%; height:100%; display:block; outline:0; touch-action:none; cursor:grab; }
   @media (min-aspect-ratio: 1/1) { #still-scene {background-size:auto 100%;} }
   canvas:active { cursor:grabbing; }
+  /* One-tap audio gate. A real element with its own click handler is the most dependable
+     way past mobile autoplay policies — a tap on the canvas is not always treated as an
+     activation gesture inside Android WebViews / WeChat. Removed once sound starts. */
+  #gate { position:fixed; inset:0; z-index:4; display:flex; align-items:center; justify-content:center;
+          background:transparent; cursor:pointer; -webkit-tap-highlight-color:transparent;
+          transition:opacity .4s ease; }
+  #gate span { font-size:14px; letter-spacing:.06em; color:#fbe8d6; padding:11px 18px; text-align:center;
+               border-radius:999px; background:rgba(18,11,21,.66); border:1px solid rgba(244,210,173,.3);
+               backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
+               box-shadow:0 6px 24px rgba(0,0,0,.35); }
+  #gate.hide { opacity:0; pointer-events:none; }
   .script { z-index:2; position:fixed; left:7.1vw; top:17.7vh; font-family:"Snell Roundhand","Apple Chancery","URW Chancery L","Brush Script MT","Segoe Script",cursive; font-style:italic; font-size:clamp(22px,3.2vw,54px); white-space:nowrap; pointer-events:none; color:#f7e4f0; text-shadow:0 1px 2px #000, 0 0 5px #f5c9e9,0 0 17px #e79abc; letter-spacing:0.025em; }
   .script .to { display:block; font-family:"Songti SC","STSong","SimSun",Georgia,serif; font-style:normal; font-size:clamp(17px,1.9vw,31px); letter-spacing:0.14em; margin-bottom:0.18em; color:#f9dda0; text-shadow:0 1px 2px #000, 0 0 8px rgba(249,221,160,.55),0 0 20px rgba(249,166,121,.35); }
   .script .bless { display:block; font-family:"Songti SC","STSong","SimSun",Georgia,serif; font-style:normal; font-size:clamp(15px,1.5vw,24px); letter-spacing:0.16em; margin-top:0.32em; color:#f6d7ed; text-shadow:0 1px 2px #000, 0 0 8px rgba(246,215,237,.5),0 0 18px rgba(231,154,188,.35); }
-  .bar { z-index:3; position:fixed; right:clamp(12px,3vw,28px); top:max(15px,env(safe-area-inset-top)); display:flex; align-items:center; gap:8px; padding:7px; border:1px solid rgba(244,210,173,.21); border-radius:14px; background:rgba(16,10,19,.65); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px); box-shadow:0 4px 24px rgba(0,0,0,.24); }
+  .bar { z-index:7; position:fixed; right:clamp(12px,3vw,28px); top:max(15px,env(safe-area-inset-top)); display:flex; align-items:center; gap:8px; padding:7px; border:1px solid rgba(244,210,173,.21); border-radius:14px; background:rgba(16,10,19,.65); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px); box-shadow:0 4px 24px rgba(0,0,0,.24); }
   button, select { background:transparent; color:#f5e8db; border:0; font:500 12px/1.2 system-ui,-apple-system,sans-serif; cursor:pointer; min-height:34px; border-radius:9px; padding:0 9px; }
   button:hover, select:hover { background:rgba(244,211,182,.13); }
   button:focus-visible, select:focus-visible { outline:2px solid var(--gold); outline-offset:1px; }
@@ -82,6 +93,7 @@
 <body>
 <div id="still-scene" aria-hidden="true"></div>
 <canvas id="scene" aria-label="粉金星河粒子圣诞树。拖拽旋转，滚轮或双指缩放。" tabindex="0"></canvas>
+<div id="gate" role="button" tabindex="0" aria-label="播放背景音乐"><span>♪ 点一下，开启音乐</span></div>
 <div class="script" aria-hidden="true"><span class="to">致 石欣冉</span>Merry Christmas<span class="bless">圣诞快乐 · 幸福</span></div>
 <div class="bar" role="toolbar" aria-label="圣诞树控制">
   <button id="toggle" aria-label="暂停自动旋转" title="暂停或继续自动旋转">❚❚</button>
@@ -823,30 +835,50 @@ function initMusic() {
   setTimeout(tryAutoplay, 1500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tryAutoplay(); });
 
-  // If we are still silent a moment later, tell the viewer that one tap starts it.
+  // If we are still silent a moment later, ask for one tap.
   setTimeout(() => { if (bgm.paused && bgmWanted) musicPrompt(true); }, 1200);
-  // Expose the kick so a tap on the tree canvas can also trigger it immediately.
-  window.__startMusic = () => { bgmWanted = true; kick(); bgm.play().catch(() => {}); };
+  window.__startMusic = unlockAudio;
 }
 
-// Show/hide the "tap to start" nudge in the existing hint strip, so no extra chrome is
-// added to the artwork.
-const HINT_DEFAULT = '拖动旋转 · 滚轮缩放 · 空格暂停 · S 保存截图';
-const HINT_DEFAULT_MOBILE = '单指旋转 · 双指缩放 · 点击上方按钮保存图片';
-let hintTimer = 0;
-function musicPrompt(show) {
-  const h = $('hint'); if (!h) return;
-  clearTimeout(hintTimer);
-  if (show) {
-    h.textContent = '♪ 轻触屏幕任意处，开启音乐';
-    h.style.opacity = '1';
-  } else {
-    h.textContent = mobile ? HINT_DEFAULT_MOBILE : HINT_DEFAULT;
-    h.style.opacity = '';
-  }
+// The gate is the dependable path: a real element with its own click handler, which is
+// what the toolbar button already proved works on phones where a canvas tap does not
+// count as an activation gesture. It also reports buffering progress, because this track
+// is ~10 MB and a slow connection is easily mistaken for "no sound".
+const gateEl = $('gate');
+let progressTimer = 0;
+function gateText(s){ if(gateEl && gateEl.firstElementChild) gateEl.firstElementChild.textContent = s; }
+function gateHide(){ if(gateEl){ gateEl.classList.add('hide'); gateEl.style.pointerEvents = 'none'; } clearInterval(progressTimer); }
+function gateAllowClick(){ if(gateEl){ gateEl.classList.remove('hide'); gateEl.style.pointerEvents = 'auto'; } }
+function musicPrompt(show){ if(show){ gateAllowClick(); gateText('♪ 点一下，开启音乐'); } else gateHide(); }
+
+function bufferedPercent(){
+  try{
+    if(!bgm.duration || !bgm.buffered.length) return 0;
+    return Math.min(99, Math.round(bgm.buffered.end(bgm.buffered.length-1)/bgm.duration*100));
+  }catch(e){ return 0; }
+}
+function unlockAudio(){
+  bgmWanted = true;
+  if(gateEl) gateEl.style.pointerEvents = 'none';   // let the artwork be dragged meanwhile
+  gateText('♪ 正在载入音乐…');
+  bgm.play().catch(()=>{});
+  clearInterval(progressTimer);
+  progressTimer = setInterval(()=>{
+    if(!bgm.paused){ clearInterval(progressTimer); return; }
+    gateText('♪ 正在载入音乐… ' + bufferedPercent() + '%');
+  }, 350);
+  setTimeout(()=>{
+    if(!bgm.paused) return;
+    clearInterval(progressTimer);
+    gateAllowClick();
+    gateText('♪ 还没出声？再点一下试试');
+    // Never leave a blocking layer in front of the artwork for good.
+    setTimeout(()=>{ if(bgm.paused) gateHide(); }, 20000);
+  }, 12000);
 }
 
 function bindControls(){
+ if(gateEl) gateEl.addEventListener('click', unlockAudio);
  $('toggle').addEventListener('click',()=>setAuto(!auto));
  $('music').addEventListener('click',()=>{
    if(bgm.paused){bgmWanted=true;bgm.play().then(()=>setMusicButton('playing')).catch(()=>{});}
